@@ -1,0 +1,10 @@
+{
+  "name": "ai-provider-balance-indicators",
+  "version": "1.0.0",
+  "private": true,
+  "description": "macOS menu bar indicator for Claude, Codex and DeepSeek balances",
+  "scripts": {
+    "build": "./build.sh",
+    "rebuild": "./build.sh --install"
+  }
+}
