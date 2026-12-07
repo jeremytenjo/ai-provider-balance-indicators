@@ -187,6 +187,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item.menu = menu
         refresh()
         timer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in self?.refresh() }
+        // Keep the reset countdown in the bar current between fetches.
+        Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.render() }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in self?.refresh() }
     }
 
@@ -250,6 +252,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return img
     }
 
+    /// Bar countdown for a provider: hours until the 5-hour reset, plus the weekly
+    /// reset only once the weekly window is exhausted (0% left).
+    func resetCountdown(_ r: ProviderResult?) -> String? {
+        guard case .windows(let ws)? = r else { return nil }
+        var parts: [String] = []
+        if let five = ws.first(where: { $0.label == "5-hour" }), let d = five.resetsAt, let h = hoursUntil(d) {
+            parts.append(h)
+        }
+        if let week = ws.first(where: { $0.label == "Weekly" }), Int(week.remaining.rounded()) <= 0,
+           let d = week.resetsAt, let left = countdown(d) {
+            parts.append("wk " + left)
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// Time until `d`: minutes under an hour ("45m"), else whole hours rounded up ("3h"); nil once passed.
+    func hoursUntil(_ d: Date) -> String? {
+        let secs = d.timeIntervalSinceNow
+        guard secs > 0 else { return nil }
+        if secs < 3600 { return "\(max(1, Int((secs / 60).rounded(.up))))m" }
+        return "\(Int((secs / 3600).rounded(.up)))h"
+    }
+
+    /// Compact time until `d`: "45m", "3h", "2d" (nil once it has passed).
+    func countdown(_ d: Date) -> String? {
+        let secs = d.timeIntervalSinceNow
+        guard secs > 0 else { return nil }
+        let mins = Int((secs / 60).rounded(.up))
+        if mins < 60 { return "\(mins)m" }
+        let hours = Int((secs / 3600).rounded())
+        if hours < 24 { return "\(hours)h" }
+        return "\(Int((secs / 86400).rounded()))d"
+    }
+
     func render() {
         let s = NSMutableAttributedString()
         let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
@@ -269,8 +305,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             var attrs: [NSAttributedString.Key: Any] = [.font: font]
             if let color { attrs[.foregroundColor] = color }
             s.append(NSAttributedString(string: txt, attributes: attrs))
+            if let left = resetCountdown(r) {
+                s.append(NSAttributedString(string: " ↻" + left, attributes: [
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize - 2, weight: .regular),
+                    .foregroundColor: NSColor.secondaryLabelColor,
+                ]))
+            }
         }
         item.button?.attributedTitle = s
+    }
+
+    /// Wall-clock reset time: "4:32 PM" today, "Tomorrow 4:32 PM", else "Sat 2:00 AM" / "Dec 20, 2:00 AM".
+    func clockTime(_ d: Date) -> String {
+        let cal = Calendar.current
+        let time = d.formatted(date: .omitted, time: .shortened)
+        if cal.isDateInToday(d) { return time }
+        if cal.isDateInTomorrow(d) { return "Tomorrow \(time)" }
+        if d.timeIntervalSinceNow < 6 * 86400 { return "\(d.formatted(.dateTime.weekday(.abbreviated))) \(time)" }
+        return "\(d.formatted(.dateTime.month(.abbreviated).day())), \(time)"
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -288,7 +340,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .windows(let ws):
                 for w in ws {
                     var line = "\(w.label): \(Int(w.remaining.rounded()))% left"
-                    if let d = w.resetsAt { line += " · resets \(rel.localizedString(for: d, relativeTo: Date()))" }
+                    if let d = w.resetsAt { line += " · resets \(rel.localizedString(for: d, relativeTo: Date())) (\(clockTime(d)))" }
                     menu.addItem(info(line))
                 }
             }
@@ -387,7 +439,9 @@ if CommandLine.arguments.contains("--print") {
             switch r {
             case .error(let e): print("\(name): error — \(e)")
             case .money(let m): print("\(name): \(m)")
-            case .windows(let ws): print("\(name): " + ws.map { "\($0.label) \(Int($0.remaining.rounded()))% left" }.joined(separator: ", "))
+            case .windows(let ws): print("\(name): " + ws.map { w in
+                "\(w.label) \(Int(w.remaining.rounded()))% left" + (w.resetsAt.map { " (resets \(RelativeDateTimeFormatter().localizedString(for: $0, relativeTo: Date())))" } ?? "")
+            }.joined(separator: ", "))
             }
         }
         sem.signal()
