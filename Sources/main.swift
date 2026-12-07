@@ -222,14 +222,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// Bar shows what's left: for windowed plans, the tighter (lowest remaining) window.
+    /// Window the bar shows: the 5-hour one, unless the weekly window is used up (then 0% weekly).
+    func barWindow(_ ws: [Window]) -> Window? {
+        if let week = ws.first(where: { $0.label == "Weekly" }), Int(week.remaining.rounded()) <= 0 { return week }
+        return ws.first(where: { $0.label == "5-hour" }) ?? ws.min { $0.remaining < $1.remaining }
+    }
+
+    /// Bar shows what's left: for windowed plans, the 5-hour window (see barWindow).
     func short(_ r: ProviderResult?) -> (String, NSColor?) {
         switch r {
         case nil: return ("…", nil)
         case .error: return ("!", .systemRed)
         case .money(let s): return (s, nil)
         case .windows(let ws):
-            let left = ws.map(\.remaining).min() ?? 0
+            let left = barWindow(ws)?.remaining ?? 0
             let color: NSColor? = left <= 10 ? .systemRed : left <= 25 ? .systemOrange : nil
             return ("\(Int(left.rounded()))%", color)
         }

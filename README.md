@@ -6,7 +6,7 @@ macOS 14+ menu bar indicator: `[Claude] 59%  [OpenAI] 20%  [DeepSeek] $4.20` —
 - **Codex** (OpenAI logo) — % left on your ChatGPT/Codex plan, read from `~/.codex/auth.json` (`/backend-api/wham/usage`).
 - **DeepSeek** — account balance from `api.deepseek.com/user/balance`. Set the key via the menu → "Set DeepSeek API Key…" (stored in Keychain).
 
-The bar shows the tighter of the 5-hour/weekly windows; click it for both windows with reset times. Turns orange ≤25%, red ≤10%, `!` on error. Refreshes every 5 min and on wake.
+The bar shows the 5-hour window (or the weekly one once it is used up); click it for both windows with reset times. Turns orange ≤25%, red ≤10%, `!` on error. Refreshes every 5 min and on wake.
 
 ```sh
 ./build.sh --install   # build, copy to ~/Applications, launch
