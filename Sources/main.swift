@@ -62,23 +62,39 @@ func parseISO(_ s: String?) -> Date? {
 
 // MARK: - Claude (subscription usage via Claude Code OAuth login)
 
+struct KeychainEntry: Hashable {
+    let service: String
+    let account: String?
+}
+
 /// Claude Code stores its login in the Keychain as "Claude Code-credentials" (plus a hashed suffix
-/// per CLAUDE_CONFIG_DIR). Read every one through /usr/bin/security (already on the item's ACL, so
-/// no prompt) and use the first unexpired token that the usage endpoint accepts. Tokens are never
-/// refreshed here, so Claude Code's own login is never disturbed.
+/// per CLAUDE_CONFIG_DIR). Read every (service, account) entry through /usr/bin/security (already
+/// on the item's ACL, so no prompt) and use the first unexpired token that the usage endpoint
+/// accepts. Tokens are never refreshed here, so Claude Code's own login is never disturbed.
 func claudeTokens() -> [String] {
     guard let dump = shell("/usr/bin/security", ["dump-keychain"]) else { return [] }
-    var services = Set<String>()
-    for line in dump.split(separator: "\n") where line.contains("\"svce\"") {
-        if let r = line.range(of: "=\"Claude Code-credentials") {
+    var entries = Set<KeychainEntry>()
+    var currentAccount: String?
+    for line in dump.split(separator: "\n") {
+        if line.hasPrefix("keychain:") || line.hasPrefix("class:") {
+            currentAccount = nil
+        } else if line.contains("\"acct\""), let r = line.range(of: "=\"") {
             let rest = line[r.upperBound...]
-            services.insert("Claude Code-credentials" + rest.dropLast())
+            if rest.hasSuffix("\"") { currentAccount = String(rest.dropLast()) }
+        } else if line.contains("\"svce\""), let r = line.range(of: "=\"Claude Code-credentials") {
+            let rest = line[r.upperBound...]
+            if rest.hasSuffix("\"") {
+                entries.insert(KeychainEntry(service: "Claude Code-credentials" + rest.dropLast(), account: currentAccount))
+            }
         }
     }
     let now = Date().timeIntervalSince1970 * 1000
     var found: [(String, Double)] = []
-    for s in services {
-        guard let raw = shell("/usr/bin/security", ["find-generic-password", "-s", s, "-w"]),
+    for entry in entries {
+        var args = ["find-generic-password", "-s", entry.service]
+        if let acct = entry.account { args += ["-a", acct] }
+        args.append("-w")
+        guard let raw = shell("/usr/bin/security", args),
               let obj = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
               let oauth = obj["claudeAiOauth"] as? [String: Any],
               let tok = oauth["accessToken"] as? String else { continue }
@@ -90,7 +106,7 @@ func claudeTokens() -> [String] {
 
 func fetchClaude() async -> ProviderResult {
     let tokens = claudeTokens()
-    if tokens.isEmpty { return .error("No valid Claude Code login found — run `claude` to sign in") }
+    if tokens.isEmpty { return .error("No valid Claude Code login found") }
     var lastErr = "Unknown error"
     for tok in tokens {
         do {
@@ -120,7 +136,7 @@ func fetchCodex() async -> ProviderResult {
           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
           let t = obj["tokens"] as? [String: Any],
           let tok = t["access_token"] as? String else {
-        return .error("No Codex login found — run `codex login`")
+        return .error("No Codex login found")
     }
     var headers = ["Authorization": "Bearer \(tok)", "User-Agent": "codex-cli"]
     if let acc = t["account_id"] as? String { headers["ChatGPT-Account-Id"] = acc }
@@ -156,7 +172,7 @@ func setDeepseekKey(_ key: String) {
 }
 
 func fetchDeepSeek() async -> ProviderResult {
-    guard let key = deepseekKey() else { return .error("No API key — use “Set DeepSeek API Key…”") }
+    guard let key = deepseekKey() else { return .error("No DeepSeek API key set") }
     do {
         let j = try await getJSON("https://api.deepseek.com/user/balance", headers: [
             "Authorization": "Bearer \(key)", "Accept": "application/json",
@@ -177,6 +193,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var results: [(String, String, ProviderResult?)] = [("Claude", "claude", nil), ("Codex", "openai", nil), ("DeepSeek", "deepseek", nil)]
     var lastUpdated: Date?
     var timer: Timer?
+    var loginProcesses: [String: Process] = [:]
+    var cancelledLogins = Set<ObjectIdentifier>()
 
     func applicationDidFinishLaunching(_ n: Notification) {
         item.button?.title = "…"
@@ -341,15 +359,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(header)
             switch r {
             case nil: menu.addItem(info("Loading…"))
-            case .error(let e): menu.addItem(info("⚠️ \(e)"))
-            case .money(let m): menu.addItem(info("Balance: \(m)"))
+            case .error(let e): menu.addItem(statusLine("⚠️ \(e)"))
+            case .money(let m): menu.addItem(statusLine("Balance: \(m)"))
             case .windows(let ws):
                 for w in ws {
                     var line = "\(w.label): \(Int(w.remaining.rounded()))% left"
                     if let d = w.resetsAt { line += " · resets \(rel.localizedString(for: d, relativeTo: Date())) (\(clockTime(d)))" }
-                    menu.addItem(info(line))
+                    menu.addItem(statusLine(line))
                 }
             }
+            menu.addItem(signInMenuItem(for: name))
             menu.addItem(.separator())
         }
         if let lastUpdated {
@@ -357,7 +376,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(NSMenuItem(title: "Refresh", action: #selector(refresh), keyEquivalent: "r"))
         menu.addItem(NSMenuItem(title: buildScript() != nil ? "Rebuild & Restart" : "Restart", action: #selector(restart), keyEquivalent: ""))
-        menu.addItem(NSMenuItem(title: "Set DeepSeek API Key…", action: #selector(askKey), keyEquivalent: ""))
         let login = NSMenuItem(title: "Launch at Login", action: #selector(toggleLogin), keyEquivalent: "")
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(login)
@@ -370,6 +388,99 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let m = NSMenuItem(title: t, action: nil, keyEquivalent: "")
         m.isEnabled = false
         return m
+    }
+
+    func statusLine(_ t: String) -> NSMenuItem {
+        let m = NSMenuItem(title: t, action: nil, keyEquivalent: "")
+        m.attributedTitle = NSAttributedString(string: t, attributes: [
+            .font: NSFont.menuFont(ofSize: 0),
+            .foregroundColor: NSColor.labelColor,
+        ])
+        m.isEnabled = false
+        return m
+    }
+
+    func signInMenuItem(for provider: String) -> NSMenuItem {
+        switch provider {
+        case "Claude":
+            let title = loginProcesses["Claude"] != nil ? "Signing in to Claude… (Retry)" : "Sign in to Claude…"
+            return NSMenuItem(title: title, action: #selector(signInClaude), keyEquivalent: "")
+        case "Codex":
+            let title = loginProcesses["Codex"] != nil ? "Signing in to Codex… (Retry)" : "Sign in to Codex…"
+            return NSMenuItem(title: title, action: #selector(signInCodex), keyEquivalent: "")
+        default:
+            return NSMenuItem(title: "Set DeepSeek API Key…", action: #selector(askKey), keyEquivalent: "")
+        }
+    }
+
+    @objc func signInClaude() {
+        runCLILogin(provider: "Claude", command: "claude auth login")
+    }
+
+    @objc func signInCodex() {
+        runCLILogin(provider: "Codex", command: "codex login")
+    }
+
+    func runCLILogin(provider: String, command: String) {
+        if let existing = loginProcesses[provider] {
+            cancelledLogins.insert(ObjectIdentifier(existing))
+            existing.terminate()
+            loginProcesses.removeValue(forKey: provider)
+        }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        p.arguments = ["-lc", "export PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; \(command)"]
+        p.standardInput = FileHandle.nullDevice
+        let log = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("aibalance-login-\(provider.lowercased()).log")
+        FileManager.default.createFile(atPath: log.path, contents: nil)
+        let fh = try? FileHandle(forWritingTo: log)
+        p.standardOutput = fh
+        p.standardError = fh
+        loginProcesses[provider] = p
+        p.terminationHandler = { [weak self] proc in
+            try? fh?.close()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                let id = ObjectIdentifier(proc)
+                let wasCancelled = self.cancelledLogins.remove(id) != nil
+                if self.loginProcesses[provider] === proc {
+                    self.loginProcesses.removeValue(forKey: provider)
+                }
+                if proc.terminationStatus == 0 {
+                    self.refresh()
+                } else if !wasCancelled {
+                    let out = ((try? String(contentsOf: log, encoding: .utf8)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    NSApp.activate(ignoringOtherApps: true)
+                    let a = NSAlert()
+                    a.messageText = "\(provider) sign-in failed"
+                    a.informativeText = out.isEmpty ? "Command `\(command)` exited with status \(proc.terminationStatus)." : String(out.suffix(1200))
+                    a.addButton(withTitle: "Open in Terminal")
+                    a.addButton(withTitle: "OK")
+                    if a.runModal() == .alertFirstButtonReturn {
+                        self.openInTerminal(command)
+                    }
+                }
+            }
+        }
+        do {
+            try p.run()
+        } catch {
+            loginProcesses.removeValue(forKey: provider)
+            NSApp.activate(ignoringOtherApps: true)
+            let a = NSAlert(error: error)
+            a.runModal()
+        }
+    }
+
+    func openInTerminal(_ command: String) {
+        let escaped = command.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        p.arguments = [
+            "-e", "tell application \"Terminal\" to do script \"\(escaped)\"",
+            "-e", "tell application \"Terminal\" to activate",
+        ]
+        try? p.run()
     }
 
     @objc func askKey() {
