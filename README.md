@@ -1,3 +1,5 @@
+<img src="Resources/logo.svg" alt="AI Balance logo" width="120">
+
 # ai-provider-balance-indicators
 
 macOS 14+ menu bar indicator: `[Claude] 59%  [OpenAI] 20%  [DeepSeek] $4.20` — each provider shown by its company logo (black/white to match the menu bar, SVGs in `Resources/`).

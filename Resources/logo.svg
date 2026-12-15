@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-labelledby="title desc">
+  <title id="title">AI Balance</title>
+  <desc id="desc">Three balance indicators inside a rounded square.</desc>
+  <rect x="8" y="8" width="240" height="240" rx="62" fill="#151d32"/>
+  <path d="M57 80h142M57 128h142M57 176h142" stroke="#35435c" stroke-width="20" stroke-linecap="round"/>
+  <path d="M57 80h100" stroke="#78e0c2" stroke-width="20" stroke-linecap="round"/>
+  <path d="M57 128h70" stroke="#87b6ff" stroke-width="20" stroke-linecap="round"/>
+  <path d="M57 176h43" stroke="#ffbf82" stroke-width="20" stroke-linecap="round"/>
+  <circle cx="157" cy="80" r="4" fill="#151d32"/>
+  <circle cx="127" cy="128" r="4" fill="#151d32"/>
+  <circle cx="100" cy="176" r="4" fill="#151d32"/>
+</svg>
